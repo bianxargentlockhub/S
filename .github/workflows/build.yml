@@ -83,14 +83,22 @@ jobs:
           ver = os.environ["APKTOOL_VER"]
           d = json.load(open(f"{src}/apktool.json", encoding="utf-8"))
 
-          q = json.dumps  # JSON string = YAML double-quoted scalar yang valid
+          # Pembaca YAML Apktool hanya mengerti kutip tunggal (tidak kutip ganda),
+          # jadi format dibuat sama seperti apktool.yml asli.
+          def sq(v):
+              return "'" + str(v).replace("'", "''") + "'"
+
+          def pl(v):
+              v = str(v)
+              bad = (": " in v or " #" in v or v[:1] in "'\"[]{}&*!|>%@`,-?#" or v != v.strip())
+              return sq(v) if bad else v
 
           def b(v):
               return "true" if v else "false"
 
           out = []
-          out.append(f"version: {q(ver)}")
-          out.append(f"apkFileName: {q(d.get('apkFileName', 'app.apk'))}")
+          out.append(f"version: {pl(ver)}")
+          out.append(f"apkFileName: {pl(d.get('apkFileName', 'app.apk'))}")
           out.append(f"isFrameworkApk: {b(d.get('isFrameworkApk', False))}")
 
           uf = d.get("UsesFramework", {})
@@ -98,25 +106,25 @@ jobs:
           out.append("  ids:")
           for i in uf.get("ids", [1]):
               out.append(f"  - {int(i)}")
-          out.append("  tag: null" if uf.get("tag") is None else f"  tag: {q(uf['tag'])}")
+          out.append("  tag: null" if uf.get("tag") is None else f"  tag: {pl(uf['tag'])}")
 
           sdk = d.get("sdkInfo", {})
           if sdk:
               out.append("sdkInfo:")
               for k in ("minSdkVersion", "targetSdkVersion", "maxSdkVersion"):
                   if sdk.get(k):
-                      out.append(f"  {k}: {q(str(sdk[k]))}")
+                      out.append(f"  {k}: {sq(sdk[k])}")
 
           # renameManifestPackage sengaja TIDAK ditulis supaya package di
           # AndroidManifest.xml (com.nebula.mousf) yang dipakai apa adanya.
           pi = d.get("PackageInfo", {})
           out.append("packageInfo:")
-          out.append(f"  forcedPackageId: {q(str(pi.get('forcedPackageId', '127')))}")
+          out.append(f"  forcedPackageId: {sq(pi.get('forcedPackageId', '127'))}")
 
           vi = d.get("VersionInfo", {})
           out.append("versionInfo:")
-          out.append(f"  versionCode: {q(str(vi.get('versionCode', '1')))}")
-          out.append(f"  versionName: {q(str(vi.get('versionName', '1.0')))}")
+          out.append(f"  versionCode: {sq(vi.get('versionCode', '1'))}")
+          out.append(f"  versionName: {pl(vi.get('versionName', '1.0'))}")
 
           out.append("resourcesAreCompressed: false")
           out.append(f"sharedLibrary: {b(d.get('sharedLibrary', False))}")
@@ -127,13 +135,13 @@ jobs:
           if unk:
               out.append("unknownFiles:")
               for path, method in unk.items():
-                  out.append(f"  {q(path)}: {q(str(method))}")
+                  out.append(f"  {pl(path)}: {sq(method)}")
 
           dnc = d.get("doNotCompress", [])
           if dnc:
               out.append("doNotCompress:")
               for item in dnc:
-                  out.append(f"- {q(item)}")
+                  out.append(f"- {pl(item)}")
 
           open(f"{src}/apktool.yml", "w", encoding="utf-8").write("\n".join(out) + "\n")
           print(f"apktool.yml dibuat: {len(unk)} unknownFiles, {len(dnc)} doNotCompress")
