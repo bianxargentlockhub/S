@@ -83,15 +83,16 @@ jobs:
           ver = os.environ["APKTOOL_VER"]
           d = json.load(open(f"{src}/apktool.json", encoding="utf-8"))
 
-          # Pembaca YAML Apktool hanya mengerti kutip tunggal (tidak kutip ganda),
-          # jadi format dibuat sama seperti apktool.yml asli.
+          # Pembaca YAML Apktool terbaru tidak membuang tanda kutip sama sekali,
+          # jadi semua nilai ditulis polos (tanpa kutip), mis. versionCode: 127.
           def sq(v):
-              return "'" + str(v).replace("'", "''") + "'"
+              return str(v)
 
           def pl(v):
               v = str(v)
-              bad = (": " in v or " #" in v or v[:1] in "'\"[]{}&*!|>%@`,-?#" or v != v.strip())
-              return sq(v) if bad else v
+              if v != v.strip() or ": " in v or " #" in v:
+                  print("PERINGATAN: nilai tidak biasa:", repr(v))
+              return v
 
           def b(v):
               return "true" if v else "false"
