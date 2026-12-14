@@ -1,0 +1,185 @@
+name: Build Bianx APK (Apktool)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apktool_version:
+        description: "Versi Apktool (contoh: 2.12.1). Kosongkan = terbaru"
+        required: false
+        default: ""
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+env:
+  SRC_DIR: Bianx_signed_src
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Kalau folder Bianx_signed_src belum ada di repo, ambil dari file .zip di root repo.
+      - name: Siapkan source (ekstrak zip jika perlu)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d "$SRC_DIR" ]; then
+            ZIP="$(ls ./*.zip 2>/dev/null | head -n1 || true)"
+            if [ -z "$ZIP" ]; then
+              echo "ERROR: tidak ada folder $SRC_DIR dan tidak ada file .zip di root repo."
+              exit 1
+            fi
+            echo "Mengekstrak $ZIP"
+            unzip -q "$ZIP" -d _extract
+            DIR="$(find _extract -type d -name "$SRC_DIR" | head -n1)"
+            test -n "$DIR"
+            mv "$DIR" "$SRC_DIR"
+          fi
+          ls "$SRC_DIR" | head -n 20
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download Apktool
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APKTOOL_VERSION: ${{ inputs.apktool_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APKTOOL_VERSION:-}" ] || [ "$APKTOOL_VERSION" = "latest" ]; then
+            gh release download --repo iBotPeaches/Apktool --pattern 'apktool_*.jar' --output apktool.jar
+          else
+            gh release download "v${APKTOOL_VERSION}" --repo iBotPeaches/Apktool --pattern 'apktool_*.jar' --output apktool.jar
+          fi
+          java -jar apktool.jar --version
+
+      # Folder sumber dibuat dengan Apktool M (Android) sehingga metadatanya apktool.json.
+      # Apktool di PC/CI hanya membaca apktool.yml, jadi dikonversi dulu di sini.
+      - name: Convert apktool.json -> apktool.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$SRC_DIR"
+          if [ -f "$SRC_DIR/apktool.yml" ]; then
+            echo "apktool.yml sudah ada, konversi dilewati."
+            exit 0
+          fi
+          test -f "$SRC_DIR/apktool.json"
+          APKTOOL_VER="$(java -jar apktool.jar --version | head -n1 | tr -d '\r')"
+          export APKTOOL_VER
+          python3 - <<'PY'
+          import json, os
+
+          src = os.environ["SRC_DIR"]
+          ver = os.environ["APKTOOL_VER"]
+          d = json.load(open(f"{src}/apktool.json", encoding="utf-8"))
+
+          q = json.dumps  # JSON string = YAML double-quoted scalar yang valid
+
+          def b(v):
+              return "true" if v else "false"
+
+          out = []
+          out.append(f"version: {q(ver)}")
+          out.append(f"apkFileName: {q(d.get('apkFileName', 'app.apk'))}")
+          out.append(f"isFrameworkApk: {b(d.get('isFrameworkApk', False))}")
+
+          uf = d.get("UsesFramework", {})
+          out.append("usesFramework:")
+          out.append("  ids:")
+          for i in uf.get("ids", [1]):
+              out.append(f"  - {int(i)}")
+          out.append("  tag: null" if uf.get("tag") is None else f"  tag: {q(uf['tag'])}")
+
+          sdk = d.get("sdkInfo", {})
+          if sdk:
+              out.append("sdkInfo:")
+              for k in ("minSdkVersion", "targetSdkVersion", "maxSdkVersion"):
+                  if sdk.get(k):
+                      out.append(f"  {k}: {q(str(sdk[k]))}")
+
+          # renameManifestPackage sengaja TIDAK ditulis supaya package di
+          # AndroidManifest.xml (com.nebula.mousf) yang dipakai apa adanya.
+          pi = d.get("PackageInfo", {})
+          out.append("packageInfo:")
+          out.append(f"  forcedPackageId: {q(str(pi.get('forcedPackageId', '127')))}")
+
+          vi = d.get("VersionInfo", {})
+          out.append("versionInfo:")
+          out.append(f"  versionCode: {q(str(vi.get('versionCode', '1')))}")
+          out.append(f"  versionName: {q(str(vi.get('versionName', '1.0')))}")
+
+          out.append("resourcesAreCompressed: false")
+          out.append(f"sharedLibrary: {b(d.get('sharedLibrary', False))}")
+          out.append(f"sparseResources: {b(d.get('sparseResources', False))}")
+          out.append(f"compressionType: {b(d.get('compressionType', False))}")
+
+          unk = d.get("unknownFiles", {})
+          if unk:
+              out.append("unknownFiles:")
+              for path, method in unk.items():
+                  out.append(f"  {q(path)}: {q(str(method))}")
+
+          dnc = d.get("doNotCompress", [])
+          if dnc:
+              out.append("doNotCompress:")
+              for item in dnc:
+                  out.append(f"- {q(item)}")
+
+          open(f"{src}/apktool.yml", "w", encoding="utf-8").write("\n".join(out) + "\n")
+          print(f"apktool.yml dibuat: {len(unk)} unknownFiles, {len(dnc)} doNotCompress")
+          PY
+          head -n 25 "$SRC_DIR/apktool.yml"
+
+      - name: Build APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -jar apktool.jar b "$SRC_DIR" -o Bianx-unsigned.apk
+
+      - name: Zipalign & sign
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          echo "Build-tools: $BT"
+
+          "$BT/zipalign" -f -p 4 Bianx-unsigned.apk Bianx-aligned.apk
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "Memakai keystore dari GitHub Secrets"
+            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+            KS=release.jks; KS_PASS="$KEYSTORE_PASSWORD"; ALIAS="$KEY_ALIAS"; K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          else
+            echo "Secrets keystore tidak ada -> membuat keystore sementara (debug)"
+            keytool -genkeypair -keystore debug.jks -storepass android -keypass android \
+              -alias key0 -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Bianx Debug"
+            KS=debug.jks; KS_PASS=android; ALIAS=key0; K_PASS=android
+          fi
+
+          "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$ALIAS" \
+            --ks-pass "pass:$KS_PASS" --key-pass "pass:$K_PASS" \
+            --out Bianx-signed.apk Bianx-aligned.apk
+          "$BT/apksigner" verify --verbose Bianx-signed.apk
+          rm -f release.jks debug.jks
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bianx-signed-apk
+          path: Bianx-signed.apk
+          if-no-files-found: error
